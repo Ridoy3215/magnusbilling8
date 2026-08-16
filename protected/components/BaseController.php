@@ -50,6 +50,7 @@ class BaseController extends CController
     public $isNewRecord;
     public $isUpdateAll;
     public $filter;
+    private $trustedFilter;
     public $limit;
     public $group = 1;
     public $msgError;
@@ -328,10 +329,16 @@ class BaseController extends CController
 
     public function setSort()
     {
-        $this->sort = isset($_GET[$this->nameParamSort]) ? $_GET[$this->nameParamSort] : $this->attributeOrder;
-        if ($this->sort && !preg_match('/^[a-zA-Z0-9_\.]+( (ASC|DESC))?(,\s*[a-zA-Z0-9_\.]+( (ASC|DESC))?)*$/i', trim($this->sort))) {
-            exit('sort ' . $this->sort);
+
+        if (isset($_GET[$this->nameParamSort]) && $_GET[$this->nameParamSort] != '[]') {
+            $this->sort = $_GET[$this->nameParamSort];
+            if ($this->sort && !preg_match('/^[a-zA-Z0-9_\.]+( (ASC|DESC))?(,\s*[a-zA-Z0-9_\.]+( (ASC|DESC))?)*$/i', trim($this->sort))) {
+                exit('sort ' . $this->sort);
+            }
+        } else {
+            $this->sort = $this->attributeOrder;
         }
+
         SqlInject::sanitize($this->sort);
     }
 
@@ -396,7 +403,9 @@ class BaseController extends CController
 
         $criteria = new CDbCriteria();
         $criteria->addCondition($this->filter);
-
+        if (strlen($this->trustedFilter)) {
+            $criteria->addCondition($this->trustedFilter);
+        }
         $criteria->select = $this->select;
         $criteria->join   = $this->join;
         $criteria->params = $this->paramsFilter;
@@ -434,6 +443,9 @@ class BaseController extends CController
         } else {
             $criteria = new CDbCriteria();
             $criteria->addCondition($this->filter);
+            if (strlen($this->trustedFilter)) {
+                $criteria->addCondition($this->trustedFilter);
+            }
             $criteria->select = "COUNT('*') AS " . $this->abstractModel->primaryKey();
             $criteria->join   = $this->join;
             $criteria->params = $this->paramsFilter;
@@ -509,7 +521,10 @@ class BaseController extends CController
             SqlInject::sanitize($this->filter);
             SqlInject::sanitize($this->group);
             SqlInject::sanitize($this->limit);
-            $sql = "SELECT $this->select FROM  " . $this->abstractModel->tableName() . " t $this->join WHERE $this->filter GROUP BY $this->group LIMIT $this->limit";
+
+            $where = $this->filter . ' ' . $this->trustedFilter;
+
+            $sql = "SELECT $this->select FROM  " . $this->abstractModel->tableName() . " t $this->join WHERE $where GROUP BY $this->group LIMIT $this->limit";
             try {
                 $command = Yii::app()->db->createCommand($sql);
                 if (is_array($this->paramsFilter)) {
@@ -548,7 +563,7 @@ class BaseController extends CController
     public function checkActionAccess($values = [], $module, $action)
     {
         if ($action == 'canUpdate' || $action == 'canCreate') {
-            if (isset($values['id']) && ! AccessManager::getInstance($module)->$action()) {
+            if (! AccessManager::getInstance($module)->$action()) {
                 header('HTTP/1.0 401 Unauthorized');
                 die("Access denied to $action in module: $module");
             }
@@ -585,8 +600,8 @@ class BaseController extends CController
         $module = $this->instanceModel->getModule();
 
 
-        $this->isNewRecord =  ! isset($values[$namePk]) || (is_array($values[$namePk]) || $values[$namePk] > 0)
-            ? false : true;
+        $this->isNewRecord = ! isset($values[$namePk])
+            || (! is_array($values[$namePk]) && (int) $values[$namePk] <= 0);
 
         $this->isUpdateAll =  ! $this->isNewRecord
             && isset($values[$namePk])
@@ -638,7 +653,7 @@ class BaseController extends CController
         }
         //end updateAll
 
-        $id    = $values[$namePk];
+        $id    = isset($values[$namePk]) ? $values[$namePk] : null;
 
         $model = $id ? $this->loadModel($id, $this->abstractModel) : $this->instanceModel;
 
@@ -1601,7 +1616,7 @@ class BaseController extends CController
             $comparison = strtolower($comparison);
             $allowedComparison = ['eq', 'lt', 'gt', 'st', 'ed', 'ct', 'df'];
 
-            if ($comparison !== null && !in_array($comparison, $allowedComparison, true)) {
+            if ($comparison !== null && $comparison !== '' && !in_array($comparison, $allowedComparison, true)) {
                 Yii::log($this->controllerName, 'error');
                 Yii::log(print_r($_SERVER, true), 'error');
                 Yii::log(print_r($_REQUEST, true), 'error');

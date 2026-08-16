@@ -40,6 +40,7 @@ Ext.define('Ext.ux.grid.Panel', {
     filterableColumns: true,
     remoteFilter: true,
     extraButtons: [],
+    extraButtonsForm: [],
     labelPicture: t('Picture'),
     labelLandscape: t('Landscape'),
     buttonUpdateLot: true,
@@ -79,11 +80,19 @@ Ext.define('Ext.ux.grid.Panel', {
         },
         emptyText: '<center class="grid-empty">' + t('No record found') + '</center>'
     },
-    initComponent: function() {
+    initComponent: function () {
         var me = this,
+            isMobileLayout = window.isMobileLayout || window.isTablet || window.isTablets,
             groupDelete = Ext.id(),
             groupUpdateLot = Ext.id();
-        if (window.isTablet) {
+        me.autoScroll = true;
+        me.scrollable = true;
+        me.viewConfig = Ext.apply({}, me.viewConfig || {});
+        me.viewConfig.preserveScrollOnRefresh = true;
+        if (isMobileLayout) {
+            me.cls = Ext.String.trim((me.cls || '') + ' mb-mobile-list-grid');
+            me.bodyCls = Ext.String.trim((me.bodyCls || '') + ' mb-mobile-list-grid-body');
+            me.viewConfig.cls = Ext.String.trim((me.viewConfig.cls || '') + ' mb-mobile-list-grid-view');
             me.textButtonCsv = '';
             me.textNew = '';
             me.textDelete = '';
@@ -91,6 +100,7 @@ Ext.define('Ext.ux.grid.Panel', {
             me.buttonNewWidth = 40;
             me.buttonDeleteWidth = 60;
             me.widthButtonCsv = 40;
+            me.forceFit = true;
         } else {
             me.buttonNewWidth = window.isThemeTriton ? 90 : me.buttonNewWidth;
             me.buttonDeleteWidth = window.isThemeTriton ? 120 : me.buttonDeleteWidth;
@@ -110,7 +120,7 @@ Ext.define('Ext.ux.grid.Panel', {
                 filterOnClick: me.filterFieldOnClick,
                 store: me.store,
                 comparison: me.comparisonfilter,
-                width: window.isTablet ? 80 : 130
+                width: isMobileLayout ? 80 : 130
             });
         }
         if (me.allowCreate) {
@@ -122,50 +132,52 @@ Ext.define('Ext.ux.grid.Panel', {
                 handler: 'onNew'
             });
         }
-        if (me.allowDelete && window.isTablet) {
+        if (me.allowDelete && isMobileLayout) {
             me.tbar.push({
                 xtype: 'button',
                 itemId: 'btnPrint',
                 text: me.textDelete,
                 width: me.buttonDeleteWidth,
                 glyph: me.glyphDelete,
+                cls: window.isMac ? 'mb-mac-destructive-button' : '',
                 disabled: true,
                 reference: 'delete',
                 handler: 'onDelete'
             });
         } else if (me.allowDelete) {
             me.tbar.push({
-                xtype: window.isTablet || !App.user.isAdmin ? 'button' : 'splitbutton',
+                xtype: isMobileLayout || !App.user.isAdmin ? 'button' : 'splitbutton',
                 itemId: 'btnPrint',
                 text: me.textDelete,
                 width: me.buttonDeleteWidth,
                 glyph: me.glyphDelete,
+                cls: window.isMac ? 'mb-mac-destructive-button' : '',
                 disabled: true,
                 reference: 'delete',
                 handler: 'onDelete',
                 menu: [{
                     text: me.labelAll,
                     checked: false,
-                    hidden: window.isTablet || !App.user.isAdmin || me.hiddenDeleteAll,
+                    hidden: isMobileLayout || !App.user.isAdmin || me.hiddenDeleteAll,
                     group: groupDelete,
                     value: 'all'
                 }, {
                     text: me.labelSelected,
                     checked: true,
-                    hidden: window.isTablet || !App.user.isAdmin,
+                    hidden: isMobileLayout || !App.user.isAdmin,
                     group: groupDelete,
                     value: 'selected'
                 }]
             });
         }
         if (App.user.hidden_batch_update == 0) {
-            if ((me.allowUpdate && me.buttonUpdateLot && !App.user.isClient && !window.isTablet) || me.buttonUpdateLotCallShopRate) {
+            if ((me.allowUpdate && me.buttonUpdateLot && !App.user.isClient && !isMobileLayout) || me.buttonUpdateLotCallShopRate) {
                 me.tbar.push({
                     xtype: 'splitbutton',
                     iconCls: me.iconButtonUpdateLot,
                     text: me.textButtonUpdateLot,
                     enableToggle: true,
-                    width: window.isTablet ? 85 : App.user.language == 'en' ? 140 : 170,
+                    width: isMobileLayout ? 85 : App.user.language == 'en' ? 140 : 170,
                     reference: 'updateLot',
                     listeners: {
                         toggle: 'onToggleUpdateLot'
@@ -191,31 +203,28 @@ Ext.define('Ext.ux.grid.Panel', {
                 });
             }
         }
-        if (me.buttonCsv && !window.isTablet) {
+        if (me.buttonCsv && !isMobileLayout) {
             me.tbar.push({
                 iconCls: me.iconButtonCsv,
                 text: me.textButtonCsv,
-                handler: me.actionButtonCsv,
-                width: me.widthButtonCsv
+                handler: me.actionButtonCsv
             });
         };
-        if (me.buttonImportCsv && !window.isTablet) {
+        if (me.buttonImportCsv && !isMobileLayout) {
             me.tbar.push({
                 iconCls: me.iconButtonImportCsv,
                 text: me.textButtonImportCsv,
-                handler: 'onImportCsv',
-                width: me.widthButtonCsv
+                handler: 'onImportCsv'
             });
         };
-        if (me.extraButtons.length) {
+        if (me.extraButtons.length && window.isTablet === false) {
             me.tbar = Ext.Array.merge(me.tbar, me.extraButtons);
         };
-        if (me.buttonPrint && !window.isTablet) {
+        if (me.buttonPrint && !isMobileLayout) {
             me.tbar.push('->', {
                 xtype: 'splitbutton',
                 glyph: me.glyphPrint,
-                text: window.isTablet ? '' : me.textPrint,
-                width: App.user.language == 'en' ? 100 : 110,
+                text: isMobileLayout ? '' : me.textPrint,
                 hidden: !me.allowPrint,
                 handler: 'onPrint',
                 menu: [{
@@ -236,10 +245,23 @@ Ext.define('Ext.ux.grid.Panel', {
         if (me.buttonCleanFilter) {
             me.tbar.push({
                 iconCls: me.iconClsCleanFilter,
-                text: window.isTablet ? '' : me.textCleanFilter,
+                text: isMobileLayout ? '' : me.textCleanFilter,
                 scope: me,
-                width: window.isTablet ? 50 : App.user.language == 'en' ? 110 : 120,
                 handler: me.cleanFilters
+            });
+        }
+        if (isMobileLayout) {
+            me.tbar.push('->', {
+                xtype: 'button',
+                cls: 'mb-mobile-menu-button',
+                iconCls: 'x-fa fa-list',
+                tooltip: t('Menu'),
+                width: 44,
+                handler: function () {
+                    var main = Ext.ComponentQuery.query('main')[0],
+                        controller = main && main.getController && main.getController();
+                    controller && controller.showMobileMenu();
+                }
             });
         }
         if (me.pagination) {
@@ -266,15 +288,234 @@ Ext.define('Ext.ux.grid.Panel', {
             groupHeaderTpl: t('Column') + ': {columnName} -> {name} ({rows.length} Item{[values.rows.length > 1 ? "s" : ""]})'
         }];
         me.on('render', me.applyDefaultColumns, me);
+        me.on('afterrender', me.enableMobileListTouchScroll, me);
+        if (isMobileLayout) {
+            me.on('afterrender', me.enableMobileColumnHeaderTriggers, me);
+        }
         me.callParent(arguments);
         me.autoLoadList && !window.isDesktop && me.getStore().load({
             scope: me,
-            callback: function() {
+            callback: function () {
                 me.view.refresh();
             }
         });
     },
-    getExtraFilterClass: function(type) {
+    enableMobileListTouchScroll: function () {
+        var me = this,
+            el,
+            startY = 0,
+            startScrollTop = 0,
+            activeScrollEl = null,
+            pushCandidate = function (candidates, node) {
+                if (node && candidates.indexOf(node) === -1) {
+                    candidates.push(node);
+                }
+            },
+            getCandidates = function (target) {
+                var candidates = [],
+                    node = target,
+                    view = me.getView && me.getView(),
+                    nodes,
+                    i;
+                while (node && node !== document) {
+                    pushCandidate(candidates, node);
+                    if (node === el) {
+                        break;
+                    }
+                    node = node.parentNode;
+                }
+                pushCandidate(candidates, view && view.el && view.el.dom);
+                pushCandidate(candidates, me.body && me.body.dom);
+                pushCandidate(candidates, el);
+                if (el && el.querySelectorAll) {
+                    nodes = el.querySelectorAll('.mb-mobile-list-grid-view, .x-grid-view, .x-grid-body, .x-panel-body');
+                    for (i = 0; i < nodes.length; i++) {
+                        pushCandidate(candidates, nodes[i]);
+                    }
+                }
+                return candidates;
+            },
+            getScrollEl = function (target) {
+                var candidates = getCandidates(target),
+                    i,
+                    candidate;
+                for (i = 0; i < candidates.length; i++) {
+                    candidate = candidates[i];
+                    if (candidate && candidate.scrollHeight > candidate.clientHeight) {
+                        return candidate;
+                    }
+                }
+                return candidates[0];
+            };
+        if (me.mbTouchScrollBound) {
+            return;
+        }
+        el = me.el && me.el.dom;
+        if (!el) {
+            return;
+        }
+        me.mbTouchScrollBound = true;
+        el.addEventListener('touchstart', function (event) {
+            var touch = event.touches && event.touches[0],
+                scrollEl = getScrollEl(event.target);
+            if (!touch || !scrollEl) {
+                return;
+            }
+            activeScrollEl = scrollEl;
+            startY = touch.clientY;
+            startScrollTop = scrollEl.scrollTop;
+        }, {
+            capture: true,
+            passive: true
+        });
+        el.addEventListener('touchmove', function (event) {
+            var touch = event.touches && event.touches[0],
+                scrollEl = activeScrollEl || getScrollEl(event.target),
+                deltaY,
+                maxScrollTop,
+                nextScrollTop;
+            if (!touch || !scrollEl || scrollEl.scrollHeight <= scrollEl.clientHeight) {
+                return;
+            }
+            deltaY = startY - touch.clientY;
+            if (Math.abs(deltaY) < 3) {
+                return;
+            }
+            maxScrollTop = scrollEl.scrollHeight - scrollEl.clientHeight;
+            nextScrollTop = Math.max(0, Math.min(maxScrollTop, startScrollTop + deltaY));
+            scrollEl.scrollTop = nextScrollTop;
+            event.preventDefault();
+        }, {
+            capture: true,
+            passive: false
+        });
+    },
+    enableMobileColumnHeaderTriggers: function () {
+        var me = this,
+            isMobileLayout = window.isMobileLayout || window.isTablet || window.isTablets,
+            headerCt = me.headerCt,
+            bindTriggers,
+            scheduleBind,
+            attachTrigger,
+            bindNativeTrigger;
+        if (!isMobileLayout || !headerCt) {
+            return;
+        }
+        bindNativeTrigger = function (dom, column) {
+            var openFromEvent;
+            if (!dom || dom.mbMobileColumnTriggerNativeBound) {
+                return;
+            }
+            openFromEvent = function (event) {
+                var now = new Date().getTime();
+                event.preventDefault();
+                event.stopPropagation();
+                if (dom.mbMobileLastOpen && now - dom.mbMobileLastOpen < 350) {
+                    return;
+                }
+                dom.mbMobileLastOpen = now;
+                me.openMobileColumnMenu(column, dom, event);
+            };
+            dom.mbMobileColumnTriggerNativeBound = true;
+            dom.addEventListener('touchstart', function (event) {
+                event.stopPropagation();
+            }, true);
+            dom.addEventListener('touchend', openFromEvent, true);
+            dom.addEventListener('click', openFromEvent, true);
+        };
+        attachTrigger = function (column) {
+            var headerEl = column && column.el,
+                trigger;
+            if (!column || column.hidden || column.menuDisabled || column.isCheckerHd || !headerEl || !headerEl.dom) {
+                return;
+            }
+            headerEl.addCls('mb-mobile-column-has-trigger');
+            trigger = headerEl.down('.mb-mobile-column-trigger');
+            if (!trigger) {
+                trigger = headerEl.createChild({
+                    tag: 'div',
+                    cls: 'mb-mobile-column-trigger',
+                    html: '&#xf0d7;',
+                    style: [
+                        'align-items:center',
+                        'background:transparent',
+                        'bottom:0',
+                        'color:#5f6f80',
+                        'display:flex',
+                        'font:16px/1 FontAwesome',
+                        'justify-content:center',
+                        'pointer-events:auto',
+                        'position:absolute',
+                        'right:0',
+                        'top:0',
+                        'width:28px',
+                        'z-index:20'
+                    ].join(';')
+                });
+            }
+            if (column.triggerEl && column.triggerEl.dom) {
+                column.triggerEl.setStyle({
+                    display: 'block',
+                    opacity: '1',
+                    visibility: 'visible'
+                });
+                bindNativeTrigger(column.triggerEl.dom, column);
+            }
+            bindNativeTrigger(trigger.dom, column);
+            if (trigger.dom.mbMobileColumnTriggerBound) {
+                return;
+            }
+            trigger.dom.mbMobileColumnTriggerBound = true;
+            trigger.on({
+                touchstart: function (event) {
+                    event.stopPropagation();
+                },
+                touchend: function (event, target) {
+                    me.openMobileColumnMenu(column, target, event);
+                },
+                click: function (event, target) {
+                    me.openMobileColumnMenu(column, target, event);
+                }
+            });
+        };
+        bindTriggers = function () {
+            var columns = headerCt.getVisibleGridColumns ? headerCt.getVisibleGridColumns() : headerCt.getGridColumns && headerCt.getGridColumns(),
+                i;
+            columns = columns || [];
+            for (i = 0; i < columns.length; i++) {
+                attachTrigger(columns[i]);
+            }
+        };
+        scheduleBind = function () {
+            Ext.defer(bindTriggers, 25);
+        };
+        scheduleBind();
+        if (me.mbMobileColumnHeaderTriggersBound) {
+            return;
+        }
+        me.mbMobileColumnHeaderTriggersBound = true;
+        headerCt.on('afterlayout', scheduleBind, me);
+        headerCt.on('columnresize', scheduleBind, me);
+        headerCt.on('columnshow', scheduleBind, me);
+        headerCt.on('columnhide', scheduleBind, me);
+        headerCt.on('columnmove', scheduleBind, me);
+    },
+    openMobileColumnMenu: function (column, target, event) {
+        var headerCt = this.headerCt,
+            targetEl = Ext.get(target) || column.triggerEl || column.el;
+        if (event && event.stopEvent) {
+            event.stopEvent();
+        }
+        if (!headerCt || !headerCt.showMenuBy || !column || column.destroyed || column.menuDisabled) {
+            return;
+        }
+        if (column.activeMenu && column.activeMenu.isVisible && column.activeMenu.isVisible()) {
+            column.activeMenu.focus && column.activeMenu.focus();
+            return;
+        }
+        headerCt.showMenuBy(event, targetEl, column);
+    },
+    getExtraFilterClass: function (type) {
         switch (type) {
             case 'auto':
                 type = 'string';
@@ -289,27 +530,27 @@ Ext.define('Ext.ux.grid.Panel', {
         }
         return Ext.ClassManager.getByAlias('gridfilter.' + type);
     },
-    addExtraFilter: function(filter) {
+    addExtraFilter: function (filter) {
         var me = this,
             filterGrid = me.getView().getFeature('filters');
         filter.button.toggle(filter.active);
         filterGrid.extraFilters = me.getFilterData();
         me.deferredUpdate.delay(filter.type === 'string' ? 0 : filterGrid.updateBuffer);
     },
-    clearExtraFilters: function() {
+    clearExtraFilters: function () {
         var me = this,
             btnExtraFilters = me.cmpExtraFilters.query('splitbutton[pressed=true]');
-        Ext.each(btnExtraFilters, function(btn) {
+        Ext.each(btnExtraFilters, function (btn) {
             btn.toggle(false, true);
             btn.filter.setActive(false);
         });
     },
-    getFilterData: function() {
+    getFilterData: function () {
         var me = this,
             filters = [],
             i,
             len;
-        Ext.each(me.cmpsExtraFilters, function(f) {
+        Ext.each(me.cmpsExtraFilters, function (f) {
             if (f.active) {
                 var d = [].concat(f.serialize());
                 for (i = 0, len = d.length; i < len; i++) {
@@ -324,7 +565,7 @@ Ext.define('Ext.ux.grid.Panel', {
         });
         return filters;
     },
-    initExtraFilters: function() {
+    initExtraFilters: function () {
         var me = this,
             clsFilter,
             cmpFilter,
@@ -333,7 +574,7 @@ Ext.define('Ext.ux.grid.Panel', {
             //module = window.isDesktop ? me.module.ownerCt : me.module;
             module = me.module;
         Ext.suspendLayouts();
-        me.deferredUpdate = Ext.create('Ext.util.DelayedTask', function() {
+        me.deferredUpdate = Ext.create('Ext.util.DelayedTask', function () {
             me.store.load();
             me.deferredUpdate.cancel();
         }, me);
@@ -353,7 +594,7 @@ Ext.define('Ext.ux.grid.Panel', {
                 anchor: '100%',
                 enableToggle: true,
                 listeners: {
-                    toggle: function(btn, pressed) {
+                    toggle: function (btn, pressed) {
                         if (!btn.filter.active) {
                             btn.toggle(false, true);
                         }
@@ -362,7 +603,7 @@ Ext.define('Ext.ux.grid.Panel', {
                 }
             }
         });
-        Ext.each(me.extraFilters, function(extraFilter) {
+        Ext.each(me.extraFilters, function (extraFilter) {
             clsFilter = me.getExtraFilterClass(extraFilter.type);
             cmpFilter = new clsFilter(extraFilter);
             cmpFilter.on({
@@ -382,7 +623,7 @@ Ext.define('Ext.ux.grid.Panel', {
         });
         Ext.resumeLayouts(true);
     },
-    applyDefaultColumns: function() {
+    applyDefaultColumns: function () {
         var me = this,
             i,
             column;
@@ -404,7 +645,7 @@ Ext.define('Ext.ux.grid.Panel', {
             }
         }
     },
-    cleanFilters: function() {
+    cleanFilters: function () {
         this.filters.clearFilters();
     }
 });

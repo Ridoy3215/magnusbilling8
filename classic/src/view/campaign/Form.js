@@ -23,11 +23,19 @@ Ext.define('MBilling.view.campaign.Form', {
     alias: 'widget.campaignform',
     bodyPadding: 0,
     fileUpload: true,
-    initComponent: function() {
+    initComponent: function () {
         var me = this;
         if (App.user.isAdmin) {
             me.fieldsHideUpdateLot = ['id_user', 'name', 'audio', 'audio_2', 'id_phonebook'];
         }
+
+        me.extraButtonsForm = [{
+            text: t('Check campaign'),
+            iconCls: 'call',
+            handler: 'onTestCampaign',
+            disabled: false
+        }];
+
         me.items = [{
             xtype: 'tabpanel',
             defaults: {
@@ -283,19 +291,29 @@ Ext.define('MBilling.view.campaign.Form', {
                     value: 0
                 }]
             }, {
-                title: t('SMS'),
+                title: t('Messages'),
                 items: [{
                     name: 'from',
                     fieldLabel: 'From',
                     allowBlank: true
                 }, {
+                    name: 'whatsapp_template_name',
+                    fieldLabel: t('WhatsApp template name'),
+                    value: 'hello_world',
+                    allowBlank: true
+                }, {
+                    name: 'whatsapp_template_language',
+                    fieldLabel: t('WhatsApp template language'),
+                    value: 'en_US',
+                    allowBlank: true
+                }, {
                     xtype: 'textareafield',
                     name: 'description',
-                    fieldLabel: t('Description or SMS Text'),
+                    fieldLabel: t('Message text'),
                     allowBlank: true,
                     maxLength: 300,
                     listeners: {
-                        'change': function(field) {
+                        'change': function (field) {
                             text = field.getFieldLabel().split('(');
                             field.setFieldLabel(text[0] + ' (<font color=blue>' + field.getValue().length + '</font>)');
                         }

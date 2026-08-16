@@ -53,6 +53,18 @@ class CampaignController extends Controller
     public function beforeSave($values)
     {
 
+        if (
+            isset($values['type']) && (int) $values['type'] === 2 &&
+            (! isset($values['whatsapp_template_name']) || trim($values['whatsapp_template_name']) === '')
+        ) {
+            echo json_encode([
+                'success' => false,
+                'rows'    => [],
+                'errors'  => ['whatsapp_template_name' => [Yii::t('zii', 'WhatsApp template name is required')]],
+            ]);
+            exit;
+        }
+
         if (Yii::app()->session['isClient']) {
             $values['id_plan'] = Yii::app()->session['id_plan'];
 
@@ -151,6 +163,9 @@ class CampaignController extends Controller
                 if ($type == 'ivr' || $type == 'queue' || $type == 'pjsip') {
                     $attributes[$i]['id_' . $type . '_0'] = $itemOption[1];
                     $modelType                            = ucfirst($type);
+                    if ($modelType == 'Pjsip') {
+                        $modelType = 'Sip';
+                    }
                     $model                                = $modelType::model()->findByPk((int) $itemOption[1]);
                     if (isset($model->name)) {
                         $attributes[$i]['id_' . $type . '_0' . '_name'] = $model->name;
@@ -311,211 +326,66 @@ class CampaignController extends Controller
 
     public function actionTestCampaign()
     {
+        $this->checkActionAccess([], $this->instanceModel->getModule(), 'canUpdate');
 
-        if (isset($_POST['id']) && $_POST['id'] > 0) {
-            $id_campaign = json_decode($_POST['id']);
-        } else {
+        $idCampaign = isset($_POST['id']) ? (int) $_POST['id'] : 0;
+        $campaign   = $idCampaign > 0 ? $this->findAuthorizedCampaignForDispatch($idCampaign) : null;
+
+        if (! isset($campaign->id)) {
+            header('HTTP/1.0 404 Not Found');
             echo json_encode([
                 $this->nameSuccess => false,
-                $this->nameMsg     => 'Please Select one campaign',
+                $this->nameMsg     => Yii::t('zii', 'Select a saved campaign before starting the dispatch.'),
             ]);
-            exit;
+            return;
         }
 
-        $tab_day  = [1 => 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
-        $num_day  = date('N');
-        $name_day = $tab_day[$num_day];
+        $isSms = (int) $campaign->type === 0;
+        Yii::import($isSms ? 'application.commands.SmsCommand' : 'application.commands.MassiveCallCommand');
 
-        $nbpage = 10;
-
-        $campaignResult = Campaign::model()->checkCampaignActive($id_campaign, $nbpage, $name_day);
-
-        $modelCampaign = $this->abstractModel->findByPk((int) $id_campaign);
-
-        if (! isset($campaignResult->id)) {
-
-            if ($modelCampaign->status == 0) {
-                echo json_encode([
-                    $this->nameSuccess => false,
-                    $this->nameMsg     => 'Please active this campaign',
-                ]);
-                exit;
-            }
-
-            if ($modelCampaign->idUser->credit < 1) {
-                echo json_encode([
-                    $this->nameSuccess => false,
-                    $this->nameMsg     => 'The user not have enough credit',
-                ]);
-                exit;
-            }
-
-            if ($modelCampaign->startingdate > date('Y-m-d H:i:s')) {
-                echo json_encode([
-                    $this->nameSuccess => false,
-                    $this->nameMsg     => 'The startdate is in the future',
-                ]);
-                exit;
-            }
-
-            if ($modelCampaign->expirationdate < date('Y-m-d H:i:s')) {
-                echo json_encode([
-                    $this->nameSuccess => false,
-                    $this->nameMsg     => 'The expirationdate is in the past',
-                ]);
-                exit;
-            }
-
-            if ($modelCampaign->daily_start_time > date('H:i:s')) {
-                echo json_encode([
-                    $this->nameSuccess => false,
-                    $this->nameMsg     => 'The start time is out of the hour of work',
-                ]);
-                exit;
-            }
-
-            if ($modelCampaign->daily_stop_time < date('H:i:s')) {
-                echo json_encode([
-                    $this->nameSuccess => false,
-                    $this->nameMsg     => 'The stop time is out of the hour of work',
-                ]);
-                exit;
-            }
-
-            if ($modelCampaign->{$name_day} == 0) {
-                echo json_encode([
-                    $this->nameSuccess => false,
-                    $this->nameMsg     => 'Campaign is not active to start in ' . $name_day,
-                ]);
-                exit;
-            }
-
-            //get campaingphonebookes
-            $modelCampaignPhonebook = CampaignPhonebook::model()->findAll(
-                'id_campaign = :key',
-                [':key' => $id_campaign]
-            );
-
-            if (! isset($modelCampaignPhonebook->id)) {
-                echo json_encode([
-                    $this->nameSuccess => false,
-                    $this->nameMsg     => 'Please select one o more phonebook',
-                ]);
-                exit;
-            }
-
-            $ids_phone_books = [];
-            foreach ($modelCampaignPhonebook as $key => $phonebook) {
-                $ids_phone_books[] = $phonebook->id_phonebook;
-            }
-
-            //find active numbers in phonebooks
-            $criteria = new CDbCriteria();
-            $criteria->addInCondition('id', $ids_phone_books);
-            $modelPhoneBook = PhoneBook::model()->findAll($criteria);
-
-            if (! isset($modelPhoneBook[0])) {
-                echo json_encode([
-                    $this->nameSuccess => false,
-                    $this->nameMsg     => 'Campaign Not have phonebook',
-                ]);
-                exit;
-            }
-            //find only active phonebook
-            $criteria = new CDbCriteria();
-            $criteria->addInCondition('id', $ids_phone_books);
-            $criteria->addCondition('status = :key');
-            $criteria->params[':key'] = 1;
-            $modelPhoneBook           = PhoneBook::model()->findAll($criteria);
-
-            if (! isset($modelPhoneBook[0])) {
-                echo json_encode([
-                    $this->nameSuccess => false,
-                    $this->nameMsg     => 'Campaign Not have phonebook',
-                ]);
-                exit;
-            }
-
-            //find active numbers in phonebooks
-            $criteria = new CDbCriteria();
-            $criteria->addInCondition('id_phonebook', $ids_phone_books);
-            $criteria->addCondition('status = :key');
-            $criteria->params[':key'] = 1;
-            $modelPhoneNumber         = PhoneNumber::model()->findAll($criteria);
-
-            if (! isset($modelPhoneNumber[0])) {
-                echo json_encode([
-                    $this->nameSuccess => false,
-                    $this->nameMsg     => 'The phonebook not have numbers or not have active numbers',
-                ]);
-                exit;
-            } else {
-
-                $criteria = new CDbCriteria();
-                $criteria->addInCondition('id_phonebook', $ids_phone_books);
-                $criteria->addCondition('status = :key AND creationdate < :key1');
-                $criteria->params[':key']  = 1;
-                $criteria->params[':key1'] = date('Y-m-d H:i:s');
-                $modelPhoneNumber          = PhoneNumber::model()->find($criteria);
-
-                if (! isset($modelPhoneNumber[0])) {
-                    echo json_encode([
-                        $this->nameSuccess => false,
-                        $this->nameMsg     => 'There are active numbers but the start time is in the future',
-                    ]);
-                    exit;
-                }
-            }
-
-            //tem erro mais nao foi identificado
-
-            echo json_encode([
-                $this->nameSuccess => false,
-                $this->nameMsg     => 'error',
-            ]);
-            exit;
-        }
-
-        if ($modelCampaign->type == 0) {
-
-            $criteria = new CDbCriteria([
-                'condition' => 'id_plan = :key',
-                'params'    => [':key' => $modelCampaign->idUser->id_plan],
-                'with'      => [
-                    'idPrefix' => [
-                        'condition' => "idPrefix.prefix LIKE '999%'",
-                    ],
-                ],
-            ]);
-
-            if ($modelCampaign->idUser->id_user > 1) {
-                $modelRate = RateAgent::model()->find($criteria);
-            } else {
-                $modelRate = Rate::model()->find($criteria);
-            }
-
-            if (! isset($modelRate->id)) {
-                echo json_encode([
-                    $this->nameSuccess => false,
-                    $this->nameMsg     => 'Not existe the prefix 999 to send SMS',
-                ]);
-                exit;
-            }
-        } else {
-            //verificar se exite audio
-            Yii::log($this->uploaddir . 'idCampaign_' . $id_campaign . '.wav', 'info');
-            if (! file_exists($this->uploaddir . 'idCampaign_' . $id_campaign . '.wav') && ! file_exists($this->uploaddir . 'idCampaign_' . $id_campaign . '.gsm')) {
-                echo json_encode([
-                    $this->nameSuccess => false,
-                    $this->nameMsg     => 'Not existe audio to this Campaign',
-                ]);
-                exit;
-            }
-        }
+        ob_start();
+        $campaignCommand = $isSms
+            ? new SmsCommand('sms', new CConsoleCommandRunner())
+            : new MassiveCallCommand('massivecall', new CConsoleCommandRunner());
+        $result           = $campaignCommand->run([$idCampaign]);
+        $message          = trim(ob_get_clean());
+        $exitCode         = is_int($result) ? $result : 0;
 
         echo json_encode([
-            $this->nameSuccess => true,
-            $this->nameMsg     => 'Campaign is ok',
+            $this->nameSuccess => $exitCode === 0,
+            $this->nameMsg     => $exitCode === 0
+            ? ($message !== '' ? $message : Yii::t('zii', 'The campaign was processed successfully.'))
+            : ($message !== '' ? $message : Yii::t('zii', 'The campaign could not be processed. Review its settings and try again.')),
+        ]);
+    }
+
+    protected function findAuthorizedCampaignForDispatch($idCampaign)
+    {
+        $condition = 't.id = :campaignId';
+        $params    = [':campaignId' => (int) $idCampaign];
+
+        if (Yii::app()->session['isClient']) {
+            $condition .= ' AND t.id_user = :authenticatedUser';
+            $params[':authenticatedUser'] = (int) Yii::app()->session['id_user'];
+        } elseif (Yii::app()->session['isAgent']) {
+            $condition .= ' AND t.id_user IN ('
+                . 'SELECT id FROM pkg_user WHERE id_user = :authenticatedAgent)';
+            $params[':authenticatedAgent'] = (int) Yii::app()->session['id_user'];
+        } elseif (Yii::app()->session['isAdmin']) {
+            if (Yii::app()->session['adminLimitUsers'] == true) {
+                $condition .= ' AND t.id_user IN ('
+                    . 'SELECT id FROM pkg_user WHERE id_group IN ('
+                    . 'SELECT gug.id_group FROM pkg_group_user_group gug '
+                    . 'WHERE gug.id_group_user = :authenticatedGroup))';
+                $params[':authenticatedGroup'] = (int) Yii::app()->session['id_group'];
+            }
+        } else {
+            $condition .= ' AND 1 = 0';
+        }
+
+        return Campaign::model()->find([
+            'condition' => $condition,
+            'params'    => $params,
         ]);
     }
 }

@@ -22,8 +22,19 @@ class MassiveCallCommand extends ConsoleCommand
 {
     public function run($args)
     {
+        $lockPath = sys_get_temp_dir() . '/magnusbilling-campaign-dispatch.lock';
+        $lock     = @fopen($lockPath, 'c');
+        if ($lock !== false) {
+            @chmod($lockPath, 0666);
+        }
+        if ($lock === false || ! flock($lock, LOCK_EX | LOCK_NB)) {
+            echo Yii::t('zii', 'Another campaign dispatch is already in progress. Wait a moment and try again.') . "\n";
+            return 1;
+        }
+
         $config         = LoadConfig::getConfig();
         $UNIX_TIMESTAMP = "UNIX_TIMESTAMP(";
+        $idCampaign     = isset($args[0]) ? (int) $args[0] : 0;
 
         $tab_day  = [1 => 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
         $num_day  = date('N');
@@ -38,11 +49,73 @@ class MassiveCallCommand extends ConsoleCommand
             ':key2' => date('H:i:s'),
         ];
 
+        if ($idCampaign > 0) {
+            $filter                .= ' AND id = :id_campaign';
+            $params[':id_campaign'] = $idCampaign;
+        }
+
         $modelCampaign = Campaign::model()->findAll([
             'condition' => $filter,
             'params'    => $params,
             'order'     => 'RAND()',
         ]);
+
+        if ($idCampaign > 0 && ! isset($modelCampaign[0])) {
+            $campaign = Campaign::model()->findByPk($idCampaign);
+            $reasons  = [];
+
+            if (! isset($campaign->id)) {
+                $reasons[] = Yii::t('zii', 'The selected campaign no longer exists. Refresh the list and select another campaign.');
+            } else {
+                if ((int) $campaign->status !== 1) {
+                    $reasons[] = Yii::t('zii', 'Activate the campaign in the Status field.');
+                }
+                if ((int) $campaign->type !== 1) {
+                    $reasons[] = Yii::t('zii', 'Change the campaign Type to Voice.');
+                }
+                if ((int) $campaign->frequency <= 0) {
+                    $reasons[] = Yii::t('zii', 'Set the campaign Frequency to a value greater than zero.');
+                }
+                if ((int) $campaign->{$name_day} !== 1) {
+                    $reasons[] = Yii::t(
+                        'zii',
+                        'Enable {day} in the campaign schedule.',
+                        ['{day}' => Yii::t('zii', ucfirst($name_day))]
+                    );
+                }
+                if ($campaign->startingdate > date('Y-m-d H:i:s')) {
+                    $reasons[] = Yii::t(
+                        'zii',
+                        'The campaign starts on {date}. Wait until this date or change the Start date.',
+                        ['{date}' => $campaign->startingdate]
+                    );
+                }
+                if ($campaign->expirationdate <= date('Y-m-d H:i:s')) {
+                    $reasons[] = Yii::t(
+                        'zii',
+                        'The campaign expired on {date}. Change the Expiration date.',
+                        ['{date}' => $campaign->expirationdate]
+                    );
+                }
+                if ($campaign->daily_start_time > date('H:i:s')) {
+                    $reasons[] = Yii::t(
+                        'zii',
+                        'Calling starts at {time}. Wait until this time or change the Daily start time.',
+                        ['{time}' => $campaign->daily_start_time]
+                    );
+                }
+                if ($campaign->daily_stop_time <= date('H:i:s')) {
+                    $reasons[] = Yii::t(
+                        'zii',
+                        'Calling ended at {time}. Change the Daily stop time to a later time.',
+                        ['{time}' => $campaign->daily_stop_time]
+                    );
+                }
+            }
+
+            echo implode("\n", $reasons) . "\n";
+            return 1;
+        }
 
         if ($this->debug >= 1) {
             echo "\nFound " . count($modelCampaign) . " Campaign\n\n";
@@ -121,9 +194,10 @@ class MassiveCallCommand extends ConsoleCommand
                 $sleep = $campaign->frequency / 60;
             }
 
-            $i         = 0;
-            $ids       = [];
-            $sleepNext = 1;
+            $i           = 0;
+            $callsQueued = 0;
+            $ids         = [];
+            $sleepNext   = 1;
 
             foreach ($modelPhoneNumber as $phone) {
                 $ids[] = $phone->id;
@@ -239,28 +313,26 @@ class MassiveCallCommand extends ConsoleCommand
 
                 $dialstr = "$providertech/$destination@$trunkcode";
 
-                // gerar os arquivos .call
-                $call = "Action: Originate\n";
-                $call = "Channel: " . $dialstr . "\n";
-                $call .= "Callerid: " . $campaign->callerid . "\n";
-                $call .= "Account:  MC!" . $campaign->name . "!" . $phone->id . "\n";
-                //$call .= "MaxRetries: 1\n";
-                //$call .= "RetryTime: 100\n";
-                //$call .= "WaitTime: 45\n";
-                $call .= "Context: billing\n";
-                $call .= "Extension: " . $extension . "\n";
-                $call .= "Priority: 1\n";
-                $call .= "Set:CALLED=" . $extension . "\n";
-                $call .= "Set:USERNAME=" . $username . "\n";
-                $call .= "Set:IDUSER=" . $id_user . "\n";
-                $call .= "Set:PHONENUMBER_ID=" . $phone->id . "\n";
-                $call .= "Set:PHONENUMBER_CITY=" . $phone->city . "\n";
-                $call .= "Set:CAMPAIGN_ID=" . $campaign->id . "\n";
-                $call .= "Set:RATE_ID=" . $searchTariff[0]['id_rate'] . "\n";
-                $call .= "Set:TRUNK_ID=" . $idTrunk . "\n";
-                $call .= "Set:AGENT_ID=" . $id_agent . "\n";
-                $call .= "Set:AGENT_ID_PLAN=" . $id_plan_agent . "\n";
-                $call .= "Set:SIPDOMAIN=" . $config['global']['ip_servers'] . "\n";
+                $call = AsteriskAccess::buildCallFile([
+                    'Channel'   => $dialstr,
+                    'Callerid'  => $campaign->callerid,
+                    'Account'   => 'MC!' . $campaign->name . '!' . $phone->id,
+                    'Context'   => 'billing',
+                    'Extension' => $extension,
+                    'Priority'  => 1,
+                ], [
+                    'CALLED'           => $extension,
+                    'USERNAME'         => $username,
+                    'IDUSER'           => $id_user,
+                    'PHONENUMBER_ID'   => $phone->id,
+                    'PHONENUMBER_CITY' => (string) $phone->city,
+                    'CAMPAIGN_ID'      => $campaign->id,
+                    'RATE_ID'          => $searchTariff[0]['id_rate'],
+                    'TRUNK_ID'         => $idTrunk,
+                    'AGENT_ID'         => $id_agent,
+                    'AGENT_ID_PLAN'    => $id_plan_agent,
+                    'SIPDOMAIN'        => $config['global']['ip_servers'],
+                ]);
 
                 if ($this->debug > 1) {
                     echo $call . "\n\n";
@@ -268,6 +340,7 @@ class MassiveCallCommand extends ConsoleCommand
                 $reportValues .= '(' . $campaign->id . ', ' . $phone->id . ', ' . $id_user . ', ' . $idTrunk . ' , ' . time() . '),';
 
                 AsteriskAccess::generateCallFile($call, $sleepNext);
+                $callsQueued++;
 
                 if ($campaign->frequency <= 60) {
                     $sleepNext += $sleep;
@@ -282,7 +355,14 @@ class MassiveCallCommand extends ConsoleCommand
             if (strlen($reportValues)) {
                 CampaignReport::insertReport(substr($reportValues, 0, -1));
             }
-            echo "Campain " . $campaign->name . " sent " . $i . " calls \n\n";
+            echo Yii::t(
+                'zii',
+                'Campaign "{campaign}" was processed. Calls queued: {count}.',
+                [
+                    '{campaign}' => $campaign->name,
+                    '{count}'    => $callsQueued,
+                ]
+            ) . "\n\n";
         }
     }
 }

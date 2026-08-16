@@ -23,16 +23,11 @@ Ext.define('MBilling.view.campaign.List', {
     alias: 'widget.campaignlist',
     store: 'Campaign',
     fieldSearch: 'name',
-    initComponent: function() {
+    initComponent: function () {
         var me = this;
         me.buttonCsv = false;
         me.allowPrint = false;
-        me.extraButtons = [{
-            text: t('Check campaign'),
-            iconCls: 'call',
-            handler: 'onTestCampaign',
-            disabled: false
-        }];
+
         me.columns = [{
             header: t('ID'),
             dataIndex: 'id',
@@ -77,13 +72,15 @@ Ext.define('MBilling.view.campaign.List', {
                 type: 'list',
                 options: [
                     [0, t('SMS')],
-                    [1, t('Voice')]
+                    [1, t('Voice')],
+                    [2, t('WhatsApp')]
                 ]
             } : {
                 type: 'list',
                 options: [
                     [0, t('SMS')],
-                    [1, t('Voice')]
+                    [1, t('Voice')],
+                    [2, t('WhatsApp')]
                 ]
             },
             hidden: window.isTablet

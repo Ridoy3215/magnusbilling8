@@ -27,7 +27,23 @@ Ext.define('MBilling.view.main.MainController', {
             modules = [],
             menuText,
             text,
-            iconCls;
+            isMobileMenu = window.isMobileLayout || window.isTablet || window.isTablets,
+            getMenuTreeConfig = function(config) {
+                return Ext.apply({
+                    cls: isMobileMenu ? 'mb-mobile-main-menu-item' : '',
+                    bodyCls: isMobileMenu ? 'mb-mobile-main-menu-item-body' : '',
+                    autoScroll: true,
+                    scrollable: true,
+                    viewConfig: {
+                        cls: isMobileMenu ? 'mb-mobile-main-menu-view' : ''
+                    },
+                    listeners: {
+                        itemclick: 'createTabStandard',
+                        afterrender: 'enableMobileMenuTouchScroll',
+                        expand: 'enableMobileMenuTouchScroll'
+                    }
+                }, config);
+            };
         menu.setLoading();
         Ext.each(App.user.menu, function(menuItem) {
             if (!Ext.isEmpty(menuItem.rows)) {
@@ -35,45 +51,144 @@ Ext.define('MBilling.view.main.MainController', {
                     text = (item.text.indexOf('t(') !== -1) ? eval(item.text) : item.text;
                     modules.push({
                         text: text,
-                        iconCls: window.isTablet || window.isTablets ? '' : item.iconCls,
+                        iconCls: isMobileMenu ? '' : item.iconCls,
                         module: item.module,
                         leaf: item.leaf,
                         id: 'children-' + item.module,
-                        children: me.formatSubModuleStandard(item.rows),
+                        children: me.formatSubModuleStandard(item.rows, isMobileMenu),
                         action: item.action
                     });
                 }, me);
             }
             menuText = (menuItem.text.indexOf('t(') !== -1) ? eval(menuItem.text) : menuItem.text;
-            iconCls = menuItem.iconCls || 'file3';
             if (window.isTablets) {
-                menu.add({
+                menu.add(getMenuTreeConfig({
                     rootVisible: true,
                     root: {
                         text: menuText,
                         children: modules
                     }
-                });
+                }));
             } else {
-                menu.add({
+                var menuConfig = getMenuTreeConfig({
                     title: menuText,
                     root: {
                         children: modules
-                    },
-                    iconCls: menuItem.iconCls
+                    }
                 });
+                if (!isMobileMenu) {
+                    menuConfig.iconCls = menuItem.iconCls;
+                }
+                menu.add(menuConfig);
             }
             modules = [];
         }, me);
         menu.setLoading(false);
     },
-    formatSubModuleStandard: function(menu) {
+    enableMobileMenuTouchScroll: function(menu) {
+        var me = this,
+            el,
+            startY = 0,
+            startScrollTop = 0,
+            activeScrollEl = null,
+            pushCandidate = function(candidates, node) {
+                if (node && candidates.indexOf(node) === -1) {
+                    candidates.push(node);
+                }
+            },
+            getCandidates = function(target) {
+                var candidates = [],
+                    node = target,
+                    view = menu && menu.getView && menu.getView(),
+                    nodes,
+                    i;
+                while (node && node !== document) {
+                    pushCandidate(candidates, node);
+                    if (node === el) {
+                        break;
+                    }
+                    node = node.parentNode;
+                }
+                pushCandidate(candidates, view && view.el && view.el.dom);
+                pushCandidate(candidates, menu && menu.body && menu.body.dom);
+                pushCandidate(candidates, el);
+                if (el && el.querySelectorAll) {
+                    nodes = el.querySelectorAll('.mb-mobile-main-menu-view, .x-tree-view, .x-grid-view, .x-grid-body, .x-panel-body');
+                    for (i = 0; i < nodes.length; i++) {
+                        pushCandidate(candidates, nodes[i]);
+                    }
+                }
+                return candidates;
+            },
+            getScrollEl = function(target) {
+                var candidates = getCandidates(target),
+                    i,
+                    candidate;
+                for (i = 0; i < candidates.length; i++) {
+                    candidate = candidates[i];
+                    if (candidate && candidate.scrollHeight > candidate.clientHeight) {
+                        return candidate;
+                    }
+                }
+                return candidates[0];
+            };
+        if (!menu) {
+            return;
+        }
+        if (menu.items && menu.items.each) {
+            menu.items.each(function(item) {
+                me.enableMobileMenuTouchScroll(item);
+            });
+        }
+        el = menu.el && menu.el.dom;
+        if (!el || menu.mbTouchScrollBound) {
+            return;
+        }
+        menu.mbTouchScrollBound = true;
+        el.addEventListener('touchstart', function(event) {
+            var touch = event.touches && event.touches[0],
+                scrollEl = getScrollEl(event.target);
+            if (!touch || !scrollEl) {
+                return;
+            }
+            activeScrollEl = scrollEl;
+            startY = touch.clientY;
+            startScrollTop = scrollEl.scrollTop;
+        }, {
+            capture: true,
+            passive: true
+        });
+        el.addEventListener('touchmove', function(event) {
+            var touch = event.touches && event.touches[0],
+                scrollEl = activeScrollEl || getScrollEl(event.target),
+                deltaY,
+                maxScrollTop,
+                nextScrollTop;
+            if (!touch || !scrollEl || scrollEl.scrollHeight <= scrollEl.clientHeight) {
+                return;
+            }
+            deltaY = startY - touch.clientY;
+            if (Math.abs(deltaY) < 3) {
+                return;
+            }
+            maxScrollTop = scrollEl.scrollHeight - scrollEl.clientHeight;
+            nextScrollTop = Math.max(0, Math.min(maxScrollTop, startScrollTop + deltaY));
+            scrollEl.scrollTop = nextScrollTop;
+            event.preventDefault();
+        }, {
+            capture: true,
+            passive: false
+        });
+    },
+    formatSubModuleStandard: function(menu, isMobileMenu) {
         var me = this,
             text;
+        menu = menu || [];
         Ext.each(menu, function(item) {
             text = (item.text.indexOf('t(') !== -1) ? eval(item.text) : item.text;
             item.text = text;
-            item.children = me.formatSubModuleStandard(item.rows);
+            item.iconCls = isMobileMenu ? '' : item.iconCls;
+            item.children = me.formatSubModuleStandard(item.rows, isMobileMenu);
         }, me);
         return menu;
     },
@@ -84,7 +199,7 @@ Ext.define('MBilling.view.main.MainController', {
             action,
             hasAction,
             txt = record.get('text'),
-            iconCls = record.get('iconCls') || 'file3',
+            iconCls = window.isMobileLayout || window.isTablet || window.isTablets ? '' : record.get('iconCls') || 'file3',
             tabPanelCenter = me.lookupReference('tabPanelCenter');
         if (record.get('leaf')) {
             tabOpen = tabPanelCenter.items.findBy(function(tab) {
@@ -111,8 +226,29 @@ Ext.define('MBilling.view.main.MainController', {
         }
         if (window.isTablet) {
             tabPanelCenter.getTabBar().setVisible(false);
-            me.lookupReference('tabPanelMenu').collapse();
+            me.hideMobileMenu();
         }
+    },
+    hideMobileMenu: function() {
+        var me = this,
+            menu = me.lookupReference('tabPanelMenu');
+        if (!window.isMobileLayout && !window.isTablet && !window.isTablets) {
+            return;
+        }
+        menu && menu.hide();
+        me.getView().updateLayout();
+    },
+    showMobileMenu: function() {
+        var me = this,
+            menu = me.lookupReference('tabPanelMenu');
+        if (!window.isMobileLayout && !window.isTablet && !window.isTablets) {
+            return;
+        }
+        if (menu) {
+            menu.show();
+            menu.expand && menu.expand(false);
+        }
+        me.getView().updateLayout();
     },
     importLogo: function(menuItem) {
         var me = this;

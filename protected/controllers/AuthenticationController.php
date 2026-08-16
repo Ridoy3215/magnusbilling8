@@ -21,6 +21,9 @@
 
 class AuthenticationController extends Controller
 {
+    const MFA_PENDING_TIMEOUT = 300;
+    const MFA_MAX_ATTEMPTS    = 5;
+
     private $menu = [];
 
     public function actionLogin()
@@ -97,27 +100,10 @@ class AuthenticationController extends Controller
             return;
         }
 
-        $idUserType = $modelUser->idGroup->idUserType->id;
-
-        Yii::app()->session['isAdmin']             = $idUserType == 1 ? true : false;
-        Yii::app()->session['isAgent']             = $idUserType == 2 ? true : false;
-        Yii::app()->session['isClient']            = $idUserType == 3 ? true : false;
-        Yii::app()->session['isClientAgent']       = isset($modelUser->id_user) && $modelUser->id_user > 1 ? true : false;
-        Yii::app()->session['id_plan']             = $modelUser->id_plan;
-        Yii::app()->session['credit']              = isset($modelUser->credit) ? $modelUser->credit : 0;
-        Yii::app()->session['username']            = $modelUser->username;
-        Yii::app()->session['logged']              = true;
-        Yii::app()->session['id_user']             = $modelUser->id;
-        Yii::app()->session['id_agent']            = is_null($modelUser->id_user) ? 1 : $modelUser->id_user;
-        Yii::app()->session['name_user']           = $modelUser->firstname . ' ' . $modelUser->lastname;
-        Yii::app()->session['id_group']            = $modelUser->id_group;
-        Yii::app()->session['user_type']           = $idUserType;
-        Yii::app()->session['systemName']          = $_SERVER['SCRIPT_FILENAME'];
-        Yii::app()->session['session_start']       = time();
-        Yii::app()->session['userCount']           = User::model()->count("credit != 0");
-        Yii::app()->session['hidden_prices']       = $modelUser->idGroup->hidden_prices;
-        Yii::app()->session['hidden_batch_update'] = $modelUser->idGroup->hidden_batch_update;
-        Yii::app()->session['sipuser_login']             = isset($sipuser_login) ? $sipuser_login : false;
+        $checkGoogleAuthenticator = false;
+        $googleAuthenticatorKey   = false;
+        $newGoogleAuthenticator   = false;
+        $showGoogleCode           = false;
 
         if ($modelUser->googleAuthenticator_enable > 0) {
 
@@ -135,19 +121,18 @@ class AuthenticationController extends Controller
                 $modelUser->google_authenticator_key   = $secret;
                 $modelUser->googleAuthenticator_enable = 3;
                 $modelUser->save();
-                Yii::app()->session['newGoogleAuthenticator']   = true;
-                Yii::app()->session['googleAuthenticatorKey']   = $ga->getQRCodeGoogleUrl('VoIP-' . $modelUser->username . '-' . $modelUser->id, $secret);
-                Yii::app()->session['checkGoogleAuthenticator'] = true;
-                Yii::app()->session['showGoogleCode']           = true;
+                $newGoogleAuthenticator = true;
+                $googleAuthenticatorKey = $ga->getQRCodeGoogleUrl('VoIP-' . $modelUser->username . '-' . $modelUser->id, $secret);
+                $checkGoogleAuthenticator = true;
+                $showGoogleCode = true;
             } else {
-                $secret                                       = $modelUser->google_authenticator_key;
-                Yii::app()->session['newGoogleAuthenticator'] = false;
+                $secret = $modelUser->google_authenticator_key;
                 if ($modelUser->googleAuthenticator_enable == 2) {
-                    Yii::app()->session['showGoogleCode'] = true;
+                    $showGoogleCode = true;
                 } else {
-                    Yii::app()->session['showGoogleCode'] = false;
+                    $showGoogleCode = false;
                 }
-                Yii::app()->session['googleAuthenticatorKey'] = $ga->getQRCodeGoogleUrl('VoIP-' . $modelUser->username . '-' . $modelUser->id, $secret);
+                $googleAuthenticatorKey = $ga->getQRCodeGoogleUrl('VoIP-' . $modelUser->username . '-' . $modelUser->id, $secret);
 
                 $modelLogUsers = LogUsers::model()->count(
                     'id_user = :key AND ip = :key1 AND description = :key2 AND date > :key3',
@@ -159,29 +144,104 @@ class AuthenticationController extends Controller
                     ]
                 );
                 if ($modelLogUsers > 0) {
-                    Yii::app()->session['checkGoogleAuthenticator'] = false;
+                    $checkGoogleAuthenticator = false;
                 } else {
-                    Yii::app()->session['checkGoogleAuthenticator'] = true;
+                    $checkGoogleAuthenticator = true;
                 }
             }
-        } else {
-            Yii::app()->session['showGoogleCode']           = false;
-            Yii::app()->session['newGoogleAuthenticator']   = false;
-            Yii::app()->session['checkGoogleAuthenticator'] = false;
-            MagnusLog::insertLOG(1, 'Username Login on the panel - User ' . Yii::app()->session['username']);
         }
 
-        if (isset($_REQUEST['securityLogin'])) {
+        if ($checkGoogleAuthenticator) {
+            // A pending MFA session must never contain fields accepted as authenticated by BaseController.
+            $this->beginPendingAuthentication(
+                $modelUser,
+                isset($sipuser_login) ? $sipuser_login : false
+            );
+        } else {
+            $this->establishAuthenticatedSession(
+                $modelUser,
+                isset($sipuser_login) ? $sipuser_login : false
+            );
+            MagnusLog::insertLOG(1, 'Username Login on the panel - User ' . $modelUser->username);
+        }
+
+        if (! $checkGoogleAuthenticator && isset($_REQUEST['securityLogin'])) {
             header("Location: ../../../");
         }
 
-        if (isset($_REQUEST['remote'])) {
+        if (! $checkGoogleAuthenticator && isset($_REQUEST['remote'])) {
             header("Location: ../..");
         }
         echo json_encode([
-            'success' => Yii::app()->session['username'],
-            'msg'     => Yii::app()->session['name_user'],
+            'success'                  => $modelUser->username,
+            'msg'                      => $modelUser->firstname . ' ' . $modelUser->lastname,
+            'checkGoogleAuthenticator' => $checkGoogleAuthenticator,
+            'googleAuthenticatorKey'   => $googleAuthenticatorKey,
+            'newGoogleAuthenticator'   => $newGoogleAuthenticator,
+            'showGoogleCode'           => $showGoogleCode,
         ]);
+    }
+
+    protected function beginPendingAuthentication($modelUser, $sipuserLogin = false)
+    {
+        Yii::app()->session->clear();
+        Yii::app()->session->regenerateID(true);
+
+        Yii::app()->session['pending_2fa_user_id']       = (int) $modelUser->id;
+        Yii::app()->session['pending_2fa_since']         = time();
+        Yii::app()->session['pending_2fa_attempts']      = 0;
+        Yii::app()->session['pending_2fa_sipuser_login'] = $sipuserLogin;
+        Yii::app()->session['logged']                    = false;
+    }
+
+    protected function establishAuthenticatedSession($modelUser, $sipuserLogin = false)
+    {
+        Yii::app()->session->clear();
+        Yii::app()->session->regenerateID(true);
+
+        $idUserType = $modelUser->idGroup->idUserType->id;
+
+        Yii::app()->session['isAdmin']             = $idUserType == 1;
+        Yii::app()->session['isAgent']             = $idUserType == 2;
+        Yii::app()->session['isClient']            = $idUserType == 3;
+        Yii::app()->session['isClientAgent']       = isset($modelUser->id_user) && $modelUser->id_user > 1;
+        Yii::app()->session['id_plan']             = $modelUser->id_plan;
+        Yii::app()->session['credit']              = isset($modelUser->credit) ? $modelUser->credit : 0;
+        Yii::app()->session['username']            = $modelUser->username;
+        Yii::app()->session['logged']              = true;
+        Yii::app()->session['id_user']             = $modelUser->id;
+        Yii::app()->session['id_agent']            = is_null($modelUser->id_user) ? 1 : $modelUser->id_user;
+        Yii::app()->session['name_user']           = $modelUser->firstname . ' ' . $modelUser->lastname;
+        Yii::app()->session['id_group']            = $modelUser->id_group;
+        Yii::app()->session['user_type']           = $idUserType;
+        Yii::app()->session['systemName']          = $_SERVER['SCRIPT_FILENAME'];
+        Yii::app()->session['session_start']       = time();
+        Yii::app()->session['userCount']           = User::model()->count("credit != 0");
+        Yii::app()->session['hidden_prices']       = $modelUser->idGroup->hidden_prices;
+        Yii::app()->session['hidden_batch_update'] = $modelUser->idGroup->hidden_batch_update;
+        Yii::app()->session['sipuser_login']       = $sipuserLogin;
+        Yii::app()->session['showGoogleCode']      = false;
+        Yii::app()->session['newGoogleAuthenticator'] = false;
+        Yii::app()->session['checkGoogleAuthenticator'] = false;
+    }
+
+    protected function getPendingAuthenticationUserId()
+    {
+        $idUser   = (int) Yii::app()->session['pending_2fa_user_id'];
+        $since    = (int) Yii::app()->session['pending_2fa_since'];
+        $attempts = (int) Yii::app()->session['pending_2fa_attempts'];
+
+        if (
+            $idUser < 1 ||
+            $since < 1 ||
+            time() - $since > self::MFA_PENDING_TIMEOUT ||
+            $attempts >= self::MFA_MAX_ATTEMPTS
+        ) {
+            Yii::app()->session->clear();
+            return false;
+        }
+
+        return $idUser;
     }
 
     private function mountMenu()
@@ -212,7 +272,7 @@ class AuthenticationController extends Controller
         Yii::app()->session['id_group']            = false;
         Yii::app()->session['user_type']           = false;
         Yii::app()->session['decimal']             = false;
-        Yii::app()->session['licence']             = false;
+        Yii::app()->session['hash']             = false;
         Yii::app()->session['email']               = false;
         Yii::app()->session['userCount']           = false;
         Yii::app()->session['systemName']          = false;
@@ -242,7 +302,7 @@ class AuthenticationController extends Controller
             $modelGroupUser = GroupUser::model()->findByPk(Yii::app()->session['id_group']);
 
             Yii::app()->session['adminLimitUsers']      = $modelGroupUserGroup;
-            Yii::app()->session['licence']              = $this->config['global']['licence'];
+            Yii::app()->session['hash']              = $this->config['global']['hash'];
             Yii::app()->session['email']                = $this->config['global']['admin_email'];
             Yii::app()->session['currency']             = $this->config['global']['base_currency'];
             Yii::app()->session['language']             = $this->config['global']['base_language'];
@@ -270,7 +330,7 @@ class AuthenticationController extends Controller
             $id_group                 = Yii::app()->session['id_group'];
             $user_type                = Yii::app()->session['user_type'];
             $decimal                  = Yii::app()->session['decimal'];
-            $licence                  = Yii::app()->session['licence'];
+            $hash                  = Yii::app()->session['hash'];
             $email                    = Yii::app()->session['email'];
             $userCount                = Yii::app()->session['userCount'];
             $base_country             = Yii::app()->session['base_country'];
@@ -302,7 +362,7 @@ class AuthenticationController extends Controller
             $id_group                 = false;
             $user_type                = false;
             $decimal                  = false;
-            $licence                  = false;
+            $hash                  = false;
             $email                    = false;
             $userCount                = false;
             $base_country             = false;
@@ -370,7 +430,7 @@ class AuthenticationController extends Controller
             'id_group'                 => $id_group,
             'user_type'                => $user_type,
             'decimal'                  => $decimal,
-            'licence'                  => $licence,
+            'hash'                  => $hash,
             'email'                    => $email,
             'userCount'                => $userCount,
             'base_country'             => $base_country,
@@ -389,7 +449,42 @@ class AuthenticationController extends Controller
             'hidden_prices'            => $hidden_prices,
             'hidden_batch_update'      => $hidden_batch_update,
             'sipuser_login'             => $sipuser_login,
+            'githubStarPromptDismissed' => isset($this->config['global']['github_star_prompt_dismissed'])
+                && (int) $this->config['global']['github_star_prompt_dismissed'] === 1,
         ]);
+    }
+
+    public function actionDismissGithubStarPrompt()
+    {
+        if (! Yii::app()->request->isPostRequest || ! Yii::app()->session['logged'] || ! Yii::app()->session['isAdmin']) {
+            echo json_encode([
+                'success' => false,
+                'msg'     => 'Permission denied',
+            ]);
+            return;
+        }
+
+        $affected = Yii::app()->db->createCommand(
+            "UPDATE pkg_configuration SET config_value = '1' WHERE config_key = 'github_star_prompt_dismissed'"
+        )->execute();
+
+        if ($affected === 0) {
+            $exists = (int) Yii::app()->db->createCommand(
+                "SELECT COUNT(*) FROM pkg_configuration WHERE config_key = 'github_star_prompt_dismissed'"
+            )->queryScalar();
+
+            if ($exists === 0) {
+                Yii::app()->db->createCommand(
+                    "INSERT INTO pkg_configuration
+                        (config_title, config_key, config_value, config_description, config_group_title, status)
+                     VALUES
+                        ('GitHub star prompt dismissed', 'github_star_prompt_dismissed', '1',
+                         'Internal flag set after an administrator confirms support on GitHub.', 'global', 0)"
+                )->execute();
+            }
+        }
+
+        echo json_encode(['success' => true]);
     }
 
     public function actionGoogleAuthenticator()
@@ -398,27 +493,47 @@ class AuthenticationController extends Controller
 
         $ga = new PHPGangsta_GoogleAuthenticator();
 
-        $modelUser = User::model()->findByPk((int) Yii::app()->session['id_user']);
+        $pendingUserId = $this->getPendingAuthenticationUserId();
+        if (! $pendingUserId) {
+            echo json_encode([
+                'success' => false,
+                'msg'     => 'Authentication expired',
+            ]);
+            return;
+        }
 
-        //Yii::log(print_r($sql,true),'info');
+        $modelUser = User::model()->findByPk($pendingUserId);
+        if (! isset($modelUser->id)) {
+            Yii::app()->session->clear();
+            echo json_encode([
+                'success' => false,
+                'msg'     => 'Authentication expired',
+            ]);
+            return;
+        }
+
         $secret      = $modelUser->google_authenticator_key;
-        $oneCodePost = $_POST['oneCode'];
+        $oneCodePost = isset($_POST['oneCode']) ? $_POST['oneCode'] : '';
 
         $checkResult = $ga->verifyCode($secret, $oneCodePost, 2);
 
         if ($checkResult) {
-            $sussess                                        = true;
-            Yii::app()->session['checkGoogleAuthenticator'] = false;
+            $sipuserLogin = Yii::app()->session['pending_2fa_sipuser_login'];
+            $this->establishAuthenticatedSession($modelUser, $sipuserLogin);
+
+            $success = true;
             $modelUser->googleAuthenticator_enable          = 1;
             $modelUser->save();
-            MagnusLog::insertLOG(1, 'Username Login on the panel - User ' . Yii::app()->session['username']);
+            MagnusLog::insertLOG(1, 'Username Login on the panel - User ' . $modelUser->username);
         } else {
-            $sussess = false;
+            Yii::app()->session['pending_2fa_attempts'] =
+                (int) Yii::app()->session['pending_2fa_attempts'] + 1;
+            $success = false;
         }
-        //$sussess = true;
+
         echo json_encode([
-            'success' => $sussess,
-            'msg'     => Yii::app()->session['name_user'],
+            'success' => $success,
+            'msg'     => $modelUser->firstname . ' ' . $modelUser->lastname,
         ]);
     }
 
@@ -494,9 +609,6 @@ class AuthenticationController extends Controller
             return;
         }
 
-        // =========================
-        // Impede mesma senha
-        // =========================
         if (hash_equals($modelUser->password, $newPassword)) {
             $msg = 'New password must be different';
 
@@ -507,9 +619,7 @@ class AuthenticationController extends Controller
             return;
         }
 
-        // =========================
-        // Salva nova senha (SHA1 legado)
-        // =========================
+
         try {
             $modelUser->password = $newPassword;
             $passwordChanged = $modelUser->save(false);
@@ -532,8 +642,15 @@ class AuthenticationController extends Controller
         ]);
     }
 
+
+
+
+
     public function actionImportLogo()
     {
+        if (Yii::app()->session['logged'] == false || Yii::app()->session['isClient']) {
+            return;
+        }
         if (isset($_FILES['logo']['tmp_name']) && strlen($_FILES['logo']['tmp_name']) > 3) {
 
             $uploaddir = "resources/images/";
@@ -556,6 +673,11 @@ class AuthenticationController extends Controller
 
     public function actionImportWallpapers()
     {
+
+        if (Yii::app()->session['logged'] == false || !Yii::app()->session['isAdmin']) {
+            return;
+        }
+
         if (isset($_FILES['wallpaper']['tmp_name']) && strlen($_FILES['wallpaper']['tmp_name']) > 3) {
 
             $uploaddir = "resources/images/wallpapers/";
@@ -582,6 +704,10 @@ class AuthenticationController extends Controller
 
     public function actionImportLoginBackground()
     {
+        if (Yii::app()->session['logged'] == false || !Yii::app()->session['isAdmin']) {
+            return;
+        }
+
         $success = false;
         $msg     = 'error';
 

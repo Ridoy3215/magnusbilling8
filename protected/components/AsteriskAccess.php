@@ -89,11 +89,48 @@ class AsteriskAccess
             ]
         );
 
-        if (count($model)) {
-            AsteriskAccess::instance()->writeAsteriskFile($model, '/etc/asterisk/queues_magnus.conf', 'name');
-        }
+        $file =  '/etc/asterisk/queues_magnus.conf';
 
+        $rows = Util::getColumnsFromModel($model);
+
+        $fd = fopen($file, "w");
+        file_put_contents($file, '');
+
+        if (! $fd) {
+            echo "</br><center><b><font color=red>" . gettext("Could not open buddy file") . $file . "</font></b></center>";
+        } else {
+            foreach ($rows as $key => $data) {
+                $line         = "\n\n[" . $data['name'] . "]\n";
+                $registerLine = '';
+                foreach ($data as $key => $option) {
+                    if ($key == 'name') {
+                        continue;
+                    } else {
+                        $line .= $key . '=' . $option . "\n";
+                    }
+
+                    //to queues member
+                    if ($key == 'setqueueentryvar') {
+                        $line .= "\n";
+                        $modelMember = QueueMember::model()->findAll([
+                            'condition' => 'queue_name = :key AND paused = 0',
+                            'params'    => [':key' => $data['name']],
+                            'order'     => 'id ASC',
+                        ]);
+                        foreach ($modelMember as $member) {
+                            $line .= 'member=' . $member['interface'] . "\n";
+                        }
+                    }
+                }
+
+                if (fwrite($fd, $line) === false) {
+                    echo "Impossible to write to the file ($buddyfile)";
+                    break;
+                }
+            }
+        }
         AsteriskAccess::instance()->mohReload();
+        AsteriskAccess::instance()->queueReload();
     }
 
     public function mohReload()
@@ -126,6 +163,16 @@ class AsteriskAccess
     public function sipShowPeer($peer)
     {
         return $this->asmanager->Command("sip show peer " . $peer);
+    }
+
+    public function pjsipShowEndpoint($endpoint)
+    {
+        return $this->asmanager->Command("pjsip show endpoint " . $endpoint);
+    }
+
+    public function pjsipShowAor($aor)
+    {
+        return $this->asmanager->Command("pjsip show aor " . $aor);
     }
 
     public function pjsipShowContacts()
@@ -162,6 +209,11 @@ class AsteriskAccess
     public function cdrShowActive()
     {
         return @$this->asmanager->Command("cdr show active");
+    }
+
+    public function statusShowAll($variables = 'CHANNEL(endpoint)')
+    {
+        return $this->asmanager->StatusList($variables, 'mbilling-callchart-status');
     }
 
     public function coreShowChannelsVerbose()
@@ -208,6 +260,10 @@ class AsteriskAccess
     {
         $rows = Util::getColumnsFromModel($model);
 
+        foreach ($rows as $key => $data) {
+            AsteriskConfigValue::assertRecord($data, 'asteriskRecord.' . $key);
+        }
+
         $fd = fopen($file, "w");
         file_put_contents($file, '');
 
@@ -217,6 +273,8 @@ class AsteriskAccess
         } else {
             foreach ($rows as $key => $data) {
                 $line         = "\n";
+
+                $port = isset($data['port']) && is_numeric($data['port']) ? $data['port'] : '5060';
 
                 //registrar tronco
                 if (preg_match("/^[^:]+:[^@]+@[^\/]+\/?.*$/", $data['register_string'])) {
@@ -244,7 +302,7 @@ class AsteriskAccess
                 $line .= "\n[" . $data[$head_field] . "]\n";
                 $line .= "type = aor\n";
                 if (strlen($data['user'])) {
-                    $line .= "contact = sip:" . $data['user'] . '@' . $data['host'] . "\n";
+                    $line .= "contact = sip:" . $data['name'] . "@" . $data['host'] . ":" . $port . "\n";
                 } else {
                     $line .= "contact = sip:" . $data['host'] . "\n";
                 }
@@ -321,7 +379,7 @@ class AsteriskAccess
                     $line .=  "\n\n[" . $trunkName . "]\n";
                     $line .= "type = aor\n";
 
-                    $line .= "contact = sip:" . $data['name'] . "@" . $data['host'] . "\n";
+                    $line .= "contact = sip:" . $data['name'] . "@" . $data['host'] . ":" . $port . "\n";
                     $line .= "qualify_frequency = 60\n";
                     $line .= "max_contacts = 1\n";
 
@@ -368,26 +426,193 @@ class AsteriskAccess
                 AsteriskAccess::instance()->pjsipReload();
             } elseif (preg_match("/iax/", $file)) {
                 AsteriskAccess::instance()->iaxReload();
-            } else {
-                AsteriskAccess::instance()->queueReload();
             }
         }
     }
+    /**
+     * Build a call file without allowing a value to create another directive.
+     *
+     * @param array $directives One value per Asterisk call-file directive.
+     * @param array $variables  Channel variables written as Set:NAME=value.
+     * @return string
+     */
+    public static function buildCallFile($directives, $variables = [])
+    {
+        $allowedDirectives = [
+            'Channel',
+            'Callerid',
+            'Account',
+            'MaxRetries',
+            'RetryTime',
+            'WaitTime',
+            'Context',
+            'Extension',
+            'Priority',
+            'Archive',
+        ];
+        $callFile = '';
+
+        foreach ($directives as $name => $value) {
+            if (! in_array($name, $allowedDirectives, true)) {
+                throw new InvalidArgumentException('Invalid Asterisk call-file directive');
+            }
+
+            $callFile .= $name . ': ' . self::callFileValue($value) . "\n";
+        }
+
+        foreach ($variables as $name => $value) {
+            if (! is_string($name) || ! preg_match('/\A[A-Z][A-Z0-9_]*(?:\([A-Za-z0-9_]+\))?\z/', $name)) {
+                throw new InvalidArgumentException('Invalid Asterisk call-file variable');
+            }
+
+            $callFile .= 'Set:' . $name . '=' . self::callFileValue($value) . "\n";
+        }
+
+        self::validateCallFile($callFile);
+        return $callFile;
+    }
+
+    public static function callFileValue($value)
+    {
+        if (!strlen($value)) {
+            return $value;
+        }
+        if (! is_scalar($value)) {
+            throw new InvalidArgumentException('Invalid Asterisk call-file value');
+        }
+
+        $value = (string) $value;
+        if (preg_match('/[\x00-\x1F\x7F]/', $value)) {
+            throw new InvalidArgumentException('Invalid Asterisk call-file value');
+        }
+
+        return $value;
+    }
+
+    public static function callFileInteger($value, $minimum = 0, $maximum = 2147483647)
+    {
+        $value = self::callFileValue($value);
+        if ($value === '' || ! ctype_digit($value)) {
+            throw new InvalidArgumentException('Invalid Asterisk call-file integer');
+        }
+
+        $number = (float) $value;
+        if ($number < $minimum || $number > $maximum) {
+            throw new InvalidArgumentException('Invalid Asterisk call-file integer');
+        }
+
+        return $value;
+    }
+
+    private static function validateCallFile($callFile)
+    {
+        if (! is_string($callFile) || $callFile === '' || substr($callFile, -1) !== "\n") {
+            throw new InvalidArgumentException('Invalid Asterisk call file');
+        }
+
+        if (preg_match('/[\x00-\x09\x0B-\x1F\x7F]/', $callFile)) {
+            throw new InvalidArgumentException('Invalid Asterisk call file');
+        }
+
+        $singleDirectives = [];
+        $allowedDirectives = [
+            'Channel',
+            'Callerid',
+            'Account',
+            'MaxRetries',
+            'RetryTime',
+            'WaitTime',
+            'Context',
+            'Extension',
+            'Priority',
+            'Archive',
+        ];
+
+        foreach (explode("\n", rtrim($callFile, "\n")) as $line) {
+            if (strpos($line, 'Set:') === 0) {
+                if (! preg_match('/\ASet:[A-Z][A-Z0-9_]*(?:\([A-Za-z0-9_]+\))?=[^\r\n]*\z/', $line)) {
+                    throw new InvalidArgumentException('Invalid Asterisk call-file variable');
+                }
+                continue;
+            }
+
+            $separator = strpos($line, ':');
+            $name      = $separator === false ? '' : substr($line, 0, $separator);
+            if (! in_array($name, $allowedDirectives, true) || isset($singleDirectives[$name])) {
+                throw new InvalidArgumentException('Invalid Asterisk call-file directive');
+            }
+            $singleDirectives[$name] = true;
+        }
+
+        if (! isset($singleDirectives['Channel'])) {
+            throw new InvalidArgumentException('Asterisk call file requires a Channel directive');
+        }
+    }
+
     //call file , time in seconds to create the file
     public static function generateCallFile($callFile, $time = 0)
     {
-        $aleatorio    = str_replace(" ", "", microtime(true));
-        $arquivo_call = "/var/spool/asterisk/outgoing/" . $aleatorio . ".call";
-        $fp           = fopen("$arquivo_call", "a+");
-        fwrite($fp, $callFile);
-        fclose($fp);
+        self::validateCallFile($callFile);
 
-        $time += time();
+        $outgoingDirectory = '/var/spool/asterisk/outgoing';
+        $stagingDirectory  = $outgoingDirectory . '/.magnusbilling-tmp';
 
-        touch("$arquivo_call", $time);
-        @chown("$arquivo_call", "asterisk");
-        @chgrp("$arquivo_call", "asterisk");
-        chmod("$arquivo_call", 0755);
+        if (! is_dir($stagingDirectory) && ! mkdir($stagingDirectory, 0770, true) && ! is_dir($stagingDirectory)) {
+            throw new RuntimeException('Unable to create Asterisk call-file staging directory');
+        }
+
+        $temporaryFile = tempnam($stagingDirectory, 'call-');
+        if ($temporaryFile === false) {
+            throw new RuntimeException('Unable to create temporary Asterisk call file');
+        }
+
+        $finalFile = $outgoingDirectory . '/' . basename($temporaryFile) . '.call';
+        $fp        = fopen($temporaryFile, 'wb');
+
+        try {
+            if ($fp === false) {
+                throw new RuntimeException('Unable to open temporary Asterisk call file');
+            }
+
+            $length  = strlen($callFile);
+            $written = 0;
+            while ($written < $length) {
+                $result = fwrite($fp, substr($callFile, $written));
+                if ($result === false || $result === 0) {
+                    throw new RuntimeException('Unable to write temporary Asterisk call file');
+                }
+                $written += $result;
+            }
+
+            if (! fflush($fp)) {
+                throw new RuntimeException('Unable to flush temporary Asterisk call file');
+            }
+            fclose($fp);
+            $fp = null;
+
+            $scheduledTime = time() + max(0, (int) $time);
+            if (! touch($temporaryFile, $scheduledTime)) {
+                throw new RuntimeException('Unable to schedule Asterisk call file');
+            }
+
+            @chown($temporaryFile, 'asterisk');
+            @chgrp($temporaryFile, 'asterisk');
+            if (! chmod($temporaryFile, 0640)) {
+                throw new RuntimeException('Unable to set Asterisk call-file permissions');
+            }
+
+            if (! rename($temporaryFile, $finalFile)) {
+                throw new RuntimeException('Unable to publish Asterisk call file');
+            }
+        } catch (Exception $exception) {
+            if (is_resource($fp)) {
+                fclose($fp);
+            }
+            if (file_exists($temporaryFile)) {
+                @unlink($temporaryFile);
+            }
+            throw $exception;
+        }
     }
 
     public function getCallsPerDid($did, $agi = null)
@@ -604,6 +829,48 @@ class AsteriskAccess
         return $channels;
     }
 
+    /**
+     * Return all active channels from every enabled Asterisk server using one
+     * AMI Status action per server.
+     */
+    public static function getStatusChannels($updateServerStatus = true)
+    {
+        $sql = "SELECT * FROM pkg_servers WHERE type = 'asterisk' AND status IN (1,4) AND host != 'localhost'";
+        $modelServers = Yii::app()->db->createCommand($sql)->queryAll();
+
+        $modelServers[] = [
+            'host'     => 'localhost',
+            'username' => 'magnus',
+            'password' => 'magnussolution',
+        ];
+
+        $channels = [];
+        foreach ($modelServers as $server) {
+            $data = AsteriskAccess::instance(
+                $server['host'],
+                $server['username'],
+                $server['password']
+            )->statusShowAll();
+
+            if (! is_array($data)) {
+                if ($updateServerStatus && isset($server['id'])) {
+                    Servers::model()->updateByPk($server['id'], ['status' => 2]);
+                }
+                continue;
+            }
+
+            foreach ($data as $channel) {
+                if (! isset($channel['Channel'])) {
+                    continue;
+                }
+                $channel['server'] = $server['host'];
+                $channels[] = $channel;
+            }
+        }
+
+        return $channels;
+    }
+
     public static function getCoreShowChannels()
     {
 
@@ -748,10 +1015,55 @@ class AsteriskAccess
         return $result;
     }
 
+    private static function getPjsipIdentifyMatchFromPermit($permit)
+    {
+        if (! is_string($permit)) {
+            return null;
+        }
+
+        $permit = trim($permit);
+        if ($permit === '' || preg_match('/[\s,;|&]/', $permit)) {
+            return null;
+        }
+
+        $address = $permit;
+        $mask    = null;
+
+        if (strpos($permit, '/') !== false) {
+            $parts = explode('/', $permit);
+            if (count($parts) !== 2) {
+                return null;
+            }
+            $address = trim($parts[0]);
+            $mask    = trim($parts[1]);
+        }
+
+        if (filter_var($address, FILTER_VALIDATE_IP) === false || $address === '0.0.0.0' || $address === '::') {
+            return null;
+        }
+
+        if ($mask === null || $mask === '') {
+            return $address;
+        }
+
+        if (filter_var($address, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false) {
+            return $mask === '32' || $mask === '255.255.255.255' ? $address : null;
+        }
+
+        return $mask === '128' ? $address : null;
+    }
+
     public function generateSipPeers()
     {
         ini_set('memory_limit', '-1');
         $modelSip = Sip::model()->findAll();
+
+        foreach ($modelSip as $sip) {
+            AsteriskConfigValue::assertRecord(
+                $sip->attributes,
+                'sip.' . (isset($sip->id) ? $sip->id : 'new')
+            );
+        }
 
         $pjsipFile     = '/etc/asterisk/pjsip_magnus_user.conf';
         $voicemailFile = '/etc/asterisk/voicemail_magnus.conf';
@@ -764,10 +1076,32 @@ class AsteriskAccess
         $voicemail    = "[billing]\n";
 
         if (count($modelSip)) {
+            $dynamicIdentifyMatches = [];
+
+            foreach ($modelSip as $sipCandidate) {
+                if ($sipCandidate->idUser->active == 0 || strtolower(trim($sipCandidate->host)) !== 'dynamic') {
+                    continue;
+                }
+
+                $permitMatch = self::getPjsipIdentifyMatchFromPermit($sipCandidate->permit);
+                if ($permitMatch !== null) {
+                    $dynamicIdentifyMatches[$permitMatch] = isset($dynamicIdentifyMatches[$permitMatch])
+                        ? $dynamicIdentifyMatches[$permitMatch] + 1
+                        : 1;
+                }
+            }
 
             $fd = fopen($pjsipFile, "w");
 
             if ($fd) {
+                $globalConfig  = "[global]\n";
+                $globalConfig .= "type=global\n";
+                $globalConfig .= "endpoint_identifier_order=ip,username,auth_username\n";
+
+                if (fwrite($fd, $globalConfig) === false) {
+                    echo gettext("Impossible to write to the file") . " ($pjsipFile)";
+                }
+
                 foreach ($modelSip as $key => $sip) {
 
                     // voicemail (igual ao código antigo)
@@ -806,13 +1140,13 @@ class AsteriskAccess
                     $authUsername = strlen($sip->defaultuser) > 0 ? $sip->defaultuser : $sip->name;
 
                     // -------- AUTH --------
-                    $line  = "\n\n[" . $authName . "]\n";
-                    $line .= "type=auth\n";
-                    $line .= "auth_type=userpass\n";
-                    $line .= "username=" . $authUsername . "\n";
-                    if (strlen($sip->secret) > 0) {
-                        $line .= "password=" . $sip->secret . "\n";
-                    }
+                    // Fixed-IP accounts configured for IP-only authentication
+                    // are identified by identify/match and must not have auth=.
+                    $line = PjsipAuthenticationMode::authSection(
+                        $sip,
+                        $authName,
+                        $authUsername
+                    );
 
                     // -------- AOR --------
                     $line .= "\n[" . $aorName . "]\n";
@@ -838,6 +1172,9 @@ class AsteriskAccess
                     $line .= "\n[" . $endpointName . "]\n";
                     $line .= "type=endpoint\n";
                     $line .= "transport=transport-udp\n";
+                    $line .= "identify_by="
+                        . PjsipAuthenticationMode::endpointIdentifyBy($sip)
+                        . "\n";
 
                     // accountcode -> set_var
                     $line .= "set_var=MB_ACC=" . $sip->idUser->username . "\n";
@@ -907,15 +1244,25 @@ class AsteriskAccess
                     $line .= "callerid=" . $sip->callerid  . "\n";
 
                     // amarra auth/aor
-                    $line .= "auth=" . $authName . "\n";
+                    $line .= PjsipAuthenticationMode::endpointAuthLine($sip, $authName);
                     $line .= "aors=" . $aorName . "\n";
 
-                    // -------- IDENTIFY (quando não é dynamic) --------
+                    // -------- IDENTIFY (host fixo ou permit de host único) --------
+                    $identifyMatch = null;
                     if ($host != 'dynamic') {
+                        $identifyMatch = $host;
+                    } else {
+                        $permitMatch = self::getPjsipIdentifyMatchFromPermit($sip->permit);
+                        if ($permitMatch !== null && $dynamicIdentifyMatches[$permitMatch] === 1) {
+                            $identifyMatch = $permitMatch;
+                        }
+                    }
+
+                    if ($identifyMatch !== null) {
                         $line .= "\n[" . $identifyName . "]\n";
                         $line .= "type=identify\n";
                         $line .= "endpoint=" . $endpointName . "\n";
-                        $line .= "match=" . $host . "\n";
+                        $line .= "match=" . $identifyMatch . "\n";
                     }
 
                     if (fwrite($fd, $line) === false) {
@@ -944,6 +1291,13 @@ class AsteriskAccess
         ini_set('memory_limit', '-1');
 
         $modelSip = Sip::model()->findAll();
+
+        foreach ($modelSip as $sip) {
+            AsteriskConfigValue::assertRecord(
+                $sip->attributes,
+                'sip.' . (isset($sip->id) ? $sip->id : 'new')
+            );
+        }
 
         $buddyfile = '/etc/asterisk/pjsip_magnus_user.conf';
 

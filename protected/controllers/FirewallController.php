@@ -25,6 +25,11 @@ class FirewallController extends Controller
 
     public function actionDestroy()
     {
+        if (! AccessManager::getInstance($this->instanceModel->getModule())->canDelete()) {
+            header('HTTP/1.0 401 Unauthorized');
+            die('Access denied to unban in module:' . $this->instanceModel->getModule());
+        }
+
         $values = $this->getAttributesRequest();
         $namePk = 'id';
         $ids    = array();
@@ -45,6 +50,7 @@ class FirewallController extends Controller
             $model = Firewall::model()->findByPk((int) $value);
             $model->action = 3;
             $model->save();
+            LogUsers::model()->deleteAll('ip = :key', [':key' => $model->ip]);
         }
 
         echo json_encode(array(

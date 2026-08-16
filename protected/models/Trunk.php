@@ -72,8 +72,15 @@ class Trunk extends Model
             ['port', 'length', 'max' => 5],
             ['register_string', 'length', 'max' => 300],
             ['sip_config', 'length', 'max' => 500],
+            ['trunkcode', 'match', 'pattern' => '/^[a-zA-Z0-9-]+$/', 'message' => Yii::t('zii', 'The trunk name must contain only letters, numbers and hyphens.')],
+            ['trunkcode', 'unique', 'caseSensitive' => false],
             ['trunkcode', 'checkTrunkCode'],
             ['trunkcode', 'uniquePeerName'],
+            ['secret, nat, trunkcode, sms_res, trunkprefix, providertech, removeprefix,
+                context, insecure, disallow, providerip, user, fromuser, allow, host,
+                fromdomain, addparameter, block_cid, link_sms, dtmfmode, qualify,
+                directmedia, sendrpid, cid_add, cid_remove, type, language, transport,
+                encryption, register_string, sip_config', 'validateAsteriskConfigValue'],
         ];
         return $this->getExtraField($rules);
     }
@@ -83,6 +90,15 @@ class Trunk extends Model
         if ($this->host == 'dynamic' && $this->trunkcode != $this->user) {
             $this->addError($attribute, Yii::t('zii', 'When host =dynamic the trunk name and username need be equal.'));
         }
+    }
+
+    public function beforeValidate()
+    {
+        if (isset($this->trunkcode)) {
+            $this->trunkcode = preg_replace('/ /', '-', $this->trunkcode);
+        }
+
+        return parent::beforeValidate();
     }
 
     /**

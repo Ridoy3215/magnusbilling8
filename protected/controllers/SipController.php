@@ -247,16 +247,28 @@ class SipController extends Controller
                     $con->createCommand($sql)->execute();
                 }
             } elseif ($type == 'save') {
-                if ($this->isNewRecord) {
-                    $modelUser = User::model()->findByPk((int) $values->id_user);
-                    $sql       = "INSERT INTO $dbname.$table (username,domain,ha1,accountcode,trace) VALUES
-                            ('$values->defaultuser','$remoteProxyIP','" . md5($values->defaultuser . ':' . $remoteProxyIP . ':' . $values->secret) . "','" . $modelUser->username . "',$values->trace)";
-                    $con->createCommand($sql)->execute();
-                } else {
-                    $sql = "UPDATE $dbname.$table SET ha1 = '" . md5($values->defaultuser . ':' . $remoteProxyIP . ':' . $values->secret) . "',
-                            username = '$values->defaultuser', trace = $values->trace WHERE username = '$values->defaultuser'";
-                    $con->createCommand($sql)->execute();
-                }
+                $modelUser = User::model()->findByPk((int) $values->id_user);
+                $sql = "INSERT INTO $dbname.$table
+                            (username, domain, password, ha1, accountcode, trace)
+                        VALUES
+                            (:username, :domain, :password, :ha1, :accountcode, :trace)
+                        ON DUPLICATE KEY UPDATE
+                            password = VALUES(password),
+                            ha1 = VALUES(ha1),
+                            accountcode = VALUES(accountcode),
+                            trace = VALUES(trace)";
+                $command = $con->createCommand($sql);
+                $command->bindValue(':username', $values->defaultuser, PDO::PARAM_STR);
+                $command->bindValue(':domain', $remoteProxyIP, PDO::PARAM_STR);
+                $command->bindValue(':password', $values->secret, PDO::PARAM_STR);
+                $command->bindValue(
+                    ':ha1',
+                    md5($values->defaultuser . ':' . $remoteProxyIP . ':' . $values->secret),
+                    PDO::PARAM_STR
+                );
+                $command->bindValue(':accountcode', $modelUser->username, PDO::PARAM_STR);
+                $command->bindValue(':trace', (int) $values->trace, PDO::PARAM_INT);
+                $command->execute();
             }
         }
     }
@@ -273,9 +285,16 @@ class SipController extends Controller
 
 
                 if ($value['Aor'] == $name) {
-                    $attributes[$i]['lineStatus'] = $value['Status'] == 'Avail' ? 'OK' : $value['Status'];
+                    $status = $value['Status'] == 'Avail' ? 'OK' : $value['Status'];
+                    if ($status == 'Unavail') {
+                        $status = 'Unavailable';
+                    }
+                    $attributes[$i]['lineStatus'] = $status;
 
                     if (preg_match('/Avail/', $value['Status'])) {
+                        if (isset($value['RTT']) && is_numeric($value['RTT'])) {
+                            $attributes[$i]['lineStatus'] .= ' (' . intval($value['RTT']) . ' ms)';
+                        }
                         $attributes[$i]['lineStatus'] .= ' ' . $value['server'];
                         break;
                     }
@@ -330,13 +349,42 @@ class SipController extends Controller
         if ($modelSip->idUser->active == 0) {
             $sipShowPeer = 'The username is inactive';
         } else {
+            $peerName    = strlen($modelSip->techprefix) ? $modelSip->host : $modelSip->name;
+            $asterisk    = AsteriskAccess::instance();
+            $endpoint    = $asterisk->pjsipShowEndpoint($peerName);
+            $aor         = $asterisk->pjsipShowAor($peerName);
+            $contactsRaw = $asterisk->pjsipShowContacts();
 
-            $sipShowPeer = AsteriskAccess::instance()->sipShowPeer(strlen($modelSip->techprefix) ? $modelSip->host : $modelSip->name);
+            $contactLines = [];
+            if (isset($contactsRaw['data'])) {
+                foreach (explode("\n", $contactsRaw['data']) as $line) {
+                    $line = trim($line);
+                    if ($line === '' || strpos($line, 'Contact:') !== 0) {
+                        continue;
+                    }
+                    if (preg_match('/^Contact:\s+' . preg_quote($peerName, '/') . '\//', $line)) {
+                        $contactLines[] = $line;
+                    }
+                }
+            }
+
+            $sipShowPeer = "PJSIP Endpoint\n";
+            $sipShowPeer .= "====================\n";
+            $sipShowPeer .= isset($endpoint['data']) ? trim($endpoint['data']) : print_r($endpoint, true);
+            $sipShowPeer .= "\n\nPJSIP AOR\n";
+            $sipShowPeer .= "====================\n";
+            $sipShowPeer .= isset($aor['data']) ? trim($aor['data']) : print_r($aor, true);
+
+            if (count($contactLines)) {
+                $sipShowPeer .= "\n\nPJSIP Contacts\n";
+                $sipShowPeer .= "====================\n";
+                $sipShowPeer .= implode("\n", $contactLines);
+            }
         }
 
         echo json_encode([
             'success'     => true,
-            'sipshowpeer' => Yii::app()->session['isAdmin'] ? print_r($sipShowPeer, true) : '',
+            'sipshowpeer' => Yii::app()->session['isAdmin'] ? $sipShowPeer : '',
         ]);
     }
 
@@ -346,6 +394,8 @@ class SipController extends Controller
         if (Yii::app()->session['user_type'] == 3) {
             exit;
         }
+
+        $this->checkActionAccess([], $this->instanceModel->getModule(), 'canCreate');
 
         $secret = $_POST['secret'] == "Leave blank to auto generate" ? '' : $_POST['secret'];
 
@@ -373,9 +423,14 @@ class SipController extends Controller
             exit;
         }
 
-        $modelUser = User::model()->findByPk((int) $_POST['id_user']);
+        $modelUser = $this->findAuthorizedBulkSipUser((int) $_POST['id_user']);
 
-        if ($modelUser->idGroup->idUserType->id != 3) {
+        if (! isset($modelUser->id) || $modelUser->idGroup->idUserType->id != 3) {
+            header('HTTP/1.0 404 Not Found');
+            echo json_encode([
+                $this->nameSuccess => false,
+                $this->nameMsg     => $this->msgRecordNotFound,
+            ]);
             return;
         }
 
@@ -404,6 +459,31 @@ class SipController extends Controller
         echo json_encode([
             $this->nameSuccess => true,
             $this->nameMsg     => $this->msgSuccess,
+        ]);
+    }
+
+    protected function findAuthorizedBulkSipUser($idUser)
+    {
+        $condition = 't.id = :bulkSipUserId';
+        $params    = [':bulkSipUserId' => (int) $idUser];
+
+        if (Yii::app()->session['isAgent']) {
+            $condition .= ' AND t.id_user = :authenticatedAgent';
+            $params[':authenticatedAgent'] = (int) Yii::app()->session['id_user'];
+        } elseif (Yii::app()->session['isAdmin']) {
+            if (Yii::app()->session['adminLimitUsers'] == true) {
+                $condition .= ' AND t.id_group IN ('
+                    . 'SELECT gug.id_group FROM pkg_group_user_group gug '
+                    . 'WHERE gug.id_group_user = :authenticatedGroup)';
+                $params[':authenticatedGroup'] = (int) Yii::app()->session['id_group'];
+            }
+        } else {
+            $condition .= ' AND 1 = 0';
+        }
+
+        return User::model()->find([
+            'condition' => $condition,
+            'params'    => $params,
         ]);
     }
 
